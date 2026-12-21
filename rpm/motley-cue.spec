@@ -35,7 +35,11 @@ BuildRequires: python311, python311-devel
 BuildRequires: python311-pip, python311-setuptools
 BuildRequires: python3-policycoreutils >= 3.0
 %else
+%if 0%{?suse_version} == 1600
+BuildRequires: python3, python313-devel
+%else
 BuildRequires: python3, python3-devel
+%endif
 %if 0%{?suse_version}
 BuildRequires: python3-policycoreutils >= 3.0
 %endif

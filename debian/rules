@@ -73,3 +73,6 @@ export DESTDIR=debian/$(PACKAGE)
 
 override_dh_virtualenv:
 	dh_virtualenv --python python3
+
+override_dh_strip:
+	dh_strip --exclude=bonsai.libs
