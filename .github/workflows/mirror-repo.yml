@@ -4,16 +4,58 @@ on:
   - push
   - delete
 
+permissions:
+  contents: read
+
 jobs:
   sync:
     runs-on: ubuntu-latest
     name: Git Repo Sync
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: wangchucheng/git-repo-sync@v0.1.0
-        with:
-          target-url: ${{ secrets.GITLAB_MIRROR_URL }}
-          target-username: ${{ secrets.GITLAB_MIRROR_USERNAME }}
-          target-token: ${{ secrets.GITLAB_MIRROR_TOKEN }}
+      - name: Mirror to Helmholtz GitLab
+        if: ${{ !startsWith(github.event.ref, 'refs/heads/dependabot/') && !startsWith(github.event.ref, 'dependabot/') }}
+        env:
+          MIRROR_REMOTE: ${{ vars.GITLAB_MIRROR_REMOTE }}
+          MIRROR_SSH_PRIVATE_KEY: ${{ secrets.GITLAB_MIRROR_SSH_KEY }}
+          MIRROR_SSH_KNOWN_HOSTS: ${{ secrets.GITLAB_MIRROR_KNOWN_HOSTS }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.event.ref }}
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+
+          : "${MIRROR_REMOTE:?Set repository variable GITLAB_MIRROR_REMOTE}"
+          : "${MIRROR_SSH_PRIVATE_KEY:?Set secret GITLAB_MIRROR_SSH_KEY}"
+          : "${MIRROR_SSH_KNOWN_HOSTS:?Set secret GITLAB_MIRROR_KNOWN_HOSTS}"
+
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+
+          SSH_KEY="$HOME/.ssh/gitlab_mirror_rsa"
+          KNOWN_HOSTS="$HOME/.ssh/known_hosts"
+
+          printf '%s\n' "$MIRROR_SSH_PRIVATE_KEY" | tr -d '\r' > "$SSH_KEY"
+          chmod 600 "$SSH_KEY"
+
+          printf '%s\n' "$MIRROR_SSH_KNOWN_HOSTS" | tr -d '\r' > "$KNOWN_HOSTS"
+          chmod 644 "$KNOWN_HOSTS"
+
+          export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS"
+
+          case "$EVENT_NAME" in
+            push)
+              git push -f --all "$MIRROR_REMOTE"
+              git push -f --tags "$MIRROR_REMOTE"
+              ;;
+            delete)
+              git push -d "$MIRROR_REMOTE" "$EVENT_REF"
+              ;;
+            *)
+              echo "Unsupported event: $EVENT_NAME" >&2
+              exit 1
+              ;;
+          esac
