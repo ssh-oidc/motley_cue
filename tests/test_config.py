@@ -1,5 +1,7 @@
 from motley_cue.mapper.config import Configuration
 import os
+import logging
+
 import pytest
 from dataclasses import fields
 
@@ -386,3 +388,80 @@ def test_group_claims_defaults_without_any_group_options(test_config):
             ["entitlements", "eduperson_entitlement"],
             ["wlcg.groups"],
         )
+
+
+ONE = "https://one.example.org/oidc"
+
+
+@pytest.mark.parametrize(
+    "sections,expected_aarc_style",
+    [
+        # deprecated option in [DEFAULT] applies to every OP
+        ({"DEFAULT": {"group_claims": "[groups_a]"}}, ["groups_a"]),
+        # ... and per OP
+        ({"authorisation.op": {"group_claims": "[groups_a]"}}, ["groups_a"]),
+        # same level: the new name wins
+        (
+            {
+                "authorisation.op": {
+                    "group_claims": "[groups_a]",
+                    "aarc_style_group_claims": "[groups_b]",
+                }
+            },
+            ["groups_b"],
+        ),
+        # the more specific level wins, whatever the name
+        (
+            {
+                "DEFAULT": {"aarc_style_group_claims": "[groups_b]"},
+                "authorisation.op": {"group_claims": "[groups_a]"},
+            },
+            ["groups_a"],
+        ),
+        (
+            {
+                "DEFAULT": {"group_claims": "[groups_a]"},
+                "authorisation.op": {"aarc_style_group_claims": "[groups_b]"},
+            },
+            ["groups_b"],
+        ),
+    ],
+)
+def test_deprecated_group_claims_is_read_as_aarc_style(test_config, sections, expected_aarc_style):
+    sections = {k: dict(v) for k, v in sections.items()}
+    sections.setdefault("authorisation.op", {})["op_url"] = ONE
+    authorisation = _authorisation_from(test_config, sections)
+    # plain-style sources are not affected by the deprecated option
+    assert _group_claims_for(authorisation, ONE) == (expected_aarc_style, ["wlcg.groups"])
+
+
+@pytest.mark.parametrize(
+    "sections,warned_sections",
+    [
+        ({"DEFAULT": {"group_claims": "[groups_a]"}}, ["[DEFAULT]"]),
+        ({"authorisation.op": {"group_claims": "[groups_a]"}}, ["[authorisation.op]"]),
+    ],
+)
+def test_deprecated_group_claims_warns_once_where_written(
+    test_config, caplog, sections, warned_sections
+):
+    sections = {k: dict(v) for k, v in sections.items()}
+    sections.setdefault("authorisation.op", {})["op_url"] = ONE
+    sections["authorisation.other"] = {"op_url": "https://two.example.org/oidc"}
+    with caplog.at_level(logging.WARNING):
+        _authorisation_from(test_config, sections)
+    warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert [w.split()[0] for w in warnings] == warned_sections
+    assert "aarc_style_group_claims" in warnings[0]
+    assert "plain_style_group_claims" in warnings[0]
+
+
+def test_deprecated_group_claims_invalid_list_names_the_option(
+    test_config, test_internal_exception
+):
+    with pytest.raises(test_internal_exception) as excinfo:
+        _authorisation_from(
+            test_config, {"authorisation.op": {"op_url": ONE, "group_claims": "groups"}}
+        )
+    assert excinfo.value.message.startswith("[authorisation.op]")
+    assert "group_claims" in excinfo.value.message

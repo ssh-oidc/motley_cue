@@ -1,7 +1,7 @@
 """Module for loading and describing motley_cue configuration."""
 
 from configparser import ConfigParser
-from typing import List, NamedTuple, Optional, Dict
+from typing import List, NamedTuple, Optional, Dict, Tuple
 import logging
 import os
 from pathlib import Path
@@ -293,6 +293,24 @@ def canonical_url(url: str) -> str:
     return url
 
 
+AARC_STYLE_GROUP_CLAIMS_OPTION = "aarc_style_group_claims"
+PLAIN_STYLE_GROUP_CLAIMS_OPTION = "plain_style_group_claims"
+# Deprecated in 0.10.0: split into the two above, read as aarc_style_group_claims
+DEPRECATED_GROUP_CLAIMS_OPTION = "group_claims"
+
+
+def own_options(config: ConfigParser, section_name: str) -> dict:
+    """Return the options written in the section itself, without inherited [DEFAULT]s.
+
+    configparser offers no public way to tell them apart: config[section]
+    merges both, so the section's own options are read from _sections.
+    """
+    if section_name == config.default_section:
+        return dict(config.defaults())
+    own_sections: Dict[str, dict] = getattr(config, "_sections", {})
+    return dict(own_sections.get(section_name, {}))
+
+
 class GroupClaims(NamedTuple):
     """Token claims feudalAdapter derives local groups from, typed by value style."""
 
@@ -445,7 +463,8 @@ class ConfigOPAuthZ(ConfigSection):
     feudalAdapter unions both kinds and filters, masks and deduplicates the
     result. Each list inherits from ``[DEFAULT]`` on its own, so overriding one
     of them per OP leaves the other at its ``[DEFAULT]`` value; an empty list
-    disables that kind.
+    disables that kind. The former untyped ``group_claims`` is deprecated: it
+    is read as ``aarc_style_group_claims``, with a warning (see ``load``).
 
     ASSURANCE-BASED SHELL TIERS
     ---------------------------
@@ -521,6 +540,55 @@ class ConfigOPAuthZ(ConfigSection):
     # optional cap on the resulting tier (e.g. an OP that cannot assert MFA caps
     # everyone at "limited"). Empty means no cap; it can only ever lower a tier.
     assurance_based_shell_max_tier: str = ""
+
+    @classmethod
+    def load(cls, config: ConfigParser, section_name: Optional[str] = None):
+        """Load like any section, translating the deprecated ``group_claims``.
+
+        ``group_claims`` (motley_cue 0.9.0) is read as ``aarc_style_group_claims``,
+        with a warning. The most specific level wins: an OP section's own
+        option beats one inherited from [DEFAULT]; within one level the new
+        name beats the deprecated one.
+        """
+        op_authz = super().load(config, section_name=section_name)
+        name = section_name if section_name is not None else cls.__section__name__()
+        levels: List[Tuple[str, dict]] = [(name, own_options(config, name))]
+        if name != config.default_section:
+            levels.append((config.default_section, dict(config.defaults())))
+        for level_name, options in levels:
+            if AARC_STYLE_GROUP_CLAIMS_OPTION in options:
+                if DEPRECATED_GROUP_CLAIMS_OPTION in options and level_name == name:
+                    logging.getLogger(__name__).warning(
+                        "[%s] Both '%s' and the deprecated '%s' are set; ignoring '%s'.",
+                        level_name,
+                        AARC_STYLE_GROUP_CLAIMS_OPTION,
+                        DEPRECATED_GROUP_CLAIMS_OPTION,
+                        DEPRECATED_GROUP_CLAIMS_OPTION,
+                    )
+                break
+            if DEPRECATED_GROUP_CLAIMS_OPTION in options:
+                value = options[DEPRECATED_GROUP_CLAIMS_OPTION]
+                if level_name == name:  # warn once, where it is written
+                    logging.getLogger(__name__).warning(
+                        "[%s] The option '%s' is deprecated: it has been split up into '%s' "
+                        "(claims holding AARC-G002 entitlements) and '%s' (claims holding "
+                        "plain group names). Its value %s is used as '%s'.",
+                        level_name,
+                        DEPRECATED_GROUP_CLAIMS_OPTION,
+                        AARC_STYLE_GROUP_CLAIMS_OPTION,
+                        PLAIN_STYLE_GROUP_CLAIMS_OPTION,
+                        value,
+                        AARC_STYLE_GROUP_CLAIMS_OPTION,
+                    )
+                try:
+                    op_authz.aarc_style_group_claims = to_list(value)
+                except InternalException as ex:
+                    raise InternalException(
+                        f"[{level_name}] "
+                        + swallowed_options_error(DEPRECATED_GROUP_CLAIMS_OPTION, value, ex.message)
+                    ) from ex
+                break
+        return op_authz
 
     def get_info(self) -> dict:
         """Returns a dict with the info for this OP"""
