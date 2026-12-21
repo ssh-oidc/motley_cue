@@ -312,10 +312,11 @@ def test_reach_state_no_userinfo(
         test_local_user_manager_patched._reach_state(None, state)
 
 
-@pytest.mark.parametrize("group_claims", [["groups"], [], None])
-def test_deploy_passes_group_claims(monkeypatch, group_claims):
-    """The deploy data carries the OP's group claim sources when set, and
-    omits the field when None (backward compatible)."""
+@pytest.mark.parametrize("aarc_style", [["entitlements"], [], None])
+@pytest.mark.parametrize("plain_style", [["groups"], [], None])
+def test_deploy_passes_group_claims(monkeypatch, aarc_style, plain_style):
+    """The deploy data carries each kind of group claim source when set, and
+    omits its field when None."""
     captured = {}
 
     class CapturingUser:
@@ -330,14 +331,21 @@ def test_deploy_passes_group_claims(monkeypatch, group_claims):
     monkeypatch.setattr(local_user_management, "User", CapturingUser)
     lum = local_user_management.LocalUserManager()
     lum.deploy(
-        {"sub": MOCK_SUB, "iss": MOCK_ISS}, group_claims=group_claims
+        {"sub": MOCK_SUB, "iss": MOCK_ISS},
+        aarc_style_group_claims=aarc_style,
+        plain_style_group_claims=plain_style,
     )
 
     user_data = captured["data"]["user"]
-    if group_claims is None:
-        assert "group_claims" not in user_data
-    else:
-        assert user_data["group_claims"] == group_claims
+    assert "group_claims" not in user_data
+    for key, value in [
+        ("aarc_style_group_claims", aarc_style),
+        ("plain_style_group_claims", plain_style),
+    ]:
+        if value is None:
+            assert key not in user_data
+        else:
+            assert user_data[key] == value
 
 
 def test_mapper_deploy_passes_configured_group_claims():
@@ -352,10 +360,13 @@ def test_mapper_deploy_passes_configured_group_claims():
     config_parser = ConfigParser()
     config_parser.read_dict(
         {
-            "DEFAULT": {"group_claims": "[groups]"},
+            "DEFAULT": {
+                "aarc_style_group_claims": "[entitlements]",
+                "plain_style_group_claims": "[groups]",
+            },
             "authorisation.op": {
                 "op_url": MOCK_ISS,
-                "group_claims": "[entitlements, eduperson_entitlement]",
+                "aarc_style_group_claims": "[entitlements, eduperson_entitlement]",
             },
         }
     )
@@ -381,5 +392,8 @@ def test_mapper_deploy_passes_configured_group_claims():
     mapper.deploy(None)
 
     assert captured["shell_tier"] == "full"
-    assert captured["group_claims"] == ["entitlements", "eduperson_entitlement"]
+    assert captured["aarc_style_group_claims"] == ["entitlements", "eduperson_entitlement"]
+    # not overridden per OP: inherited from [DEFAULT]
+    assert captured["plain_style_group_claims"] == ["groups"]
+    assert "group_claims" not in captured
     assert captured["userinfo"] == {"sub": MOCK_SUB, "iss": MOCK_ISS}

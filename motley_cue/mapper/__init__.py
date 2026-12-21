@@ -167,7 +167,12 @@ class Mapper:
         shell_tier = self.__assurance.evaluate(user_infos)
         group_claims = self.__config.authorisation.get_group_claims(user_infos)
         merged_userinfo = self.__authorisation.merged_userinfo(user_infos)
-        return self.__lum.deploy(merged_userinfo, shell_tier=shell_tier, group_claims=group_claims)
+        return self.__lum.deploy(
+            merged_userinfo,
+            shell_tier=shell_tier,
+            aarc_style_group_claims=group_claims.aarc_style,
+            plain_style_group_claims=group_claims.plain_style,
+        )
 
     def get_status(self, request: Request):
         """Get the status of a local account corresponding to the user identified by token.

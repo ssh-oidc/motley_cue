@@ -47,17 +47,28 @@ class LocalUserManager:
         # e.g. feudal config if the adapter would support it
         # or supported states, etc...
 
-    def deploy(self, userinfo, shell_tier=None, group_claims=None):
+    def deploy(
+        self,
+        userinfo,
+        shell_tier=None,
+        aarc_style_group_claims=None,
+        plain_style_group_claims=None,
+    ):
         """Deploys a local account for given userinfo.
 
         shell_tier -- optional assurance-based shell tier (e.g. full/limited/
         restricted) passed through to feudalAdapter, which maps it to a shell.
 
-        group_claims -- optional per-OP list of token claims from which
-        feudalAdapter derives local group membership.
+        aarc_style_group_claims, plain_style_group_claims -- optional per-OP
+        lists of token claims from which feudalAdapter derives local group
+        membership: AARC-G002 entitlements and plain group names, respectively.
         """
         return self._reach_state(
-            userinfo, States.deployed, shell_tier=shell_tier, group_claims=group_claims
+            userinfo,
+            States.deployed,
+            shell_tier=shell_tier,
+            aarc_style_group_claims=aarc_style_group_claims,
+            plain_style_group_claims=plain_style_group_claims,
         )
 
     def get_status(self, userinfo):
@@ -132,15 +143,24 @@ class LocalUserManager:
                 return parts[1]
         return None
 
-    def _reach_state(self, userinfo, state_target: States, shell_tier=None, group_claims=None):
+    def _reach_state(
+        self,
+        userinfo,
+        state_target: States,
+        shell_tier=None,
+        aarc_style_group_claims=None,
+        plain_style_group_claims=None,
+    ):
         """Interface with the Feudal Adapter s.t. the local account of the OIDC user
         given by userinfo is put into the state "state_target".
 
         shell_tier -- optional assurance-based shell tier passed to feudalAdapter
         (only meaningful when deploying); feudalAdapter maps it to a login shell.
 
-        group_claims -- optional list of claim names from which feudalAdapter
-        derives local group membership (only meaningful when deploying).
+        aarc_style_group_claims, plain_style_group_claims -- optional lists of
+        claim names from which feudalAdapter derives local group membership
+        (only meaningful when deploying). feudalAdapter parses the values of
+        the former as AARC-G002 entitlements and uses the latter verbatim.
         """
         if userinfo is None:
             logging.getLogger(__name__).error(
@@ -156,8 +176,10 @@ class LocalUserManager:
         }
         if shell_tier is not None:
             data["user"]["shell_tier"] = shell_tier
-        if group_claims is not None:
-            data["user"]["group_claims"] = group_claims
+        if aarc_style_group_claims is not None:
+            data["user"]["aarc_style_group_claims"] = aarc_style_group_claims
+        if plain_style_group_claims is not None:
+            data["user"]["plain_style_group_claims"] = plain_style_group_claims
         try:
             result = User(data).reach_state(data["state_target"])
         except ExceptionalResult as result:

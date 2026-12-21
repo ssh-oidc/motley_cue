@@ -1,7 +1,7 @@
 """Module for loading and describing motley_cue configuration."""
 
 from configparser import ConfigParser
-from typing import List, Optional, Dict
+from typing import List, NamedTuple, Optional, Dict
 import logging
 import os
 from pathlib import Path
@@ -293,6 +293,13 @@ def canonical_url(url: str) -> str:
     return url
 
 
+class GroupClaims(NamedTuple):
+    """Token claims feudalAdapter derives local groups from, typed by value style."""
+
+    aarc_style: List[str]
+    plain_style: List[str]
+
+
 @dataclass
 class ConfigSection:
     @classmethod
@@ -426,12 +433,19 @@ class ConfigOPAuthZ(ConfigSection):
 
     GROUP CLAIM SOURCES
     -------------------
-    ``group_claims`` lists the token claims whose values become local group
-    membership. feudalAdapter unions the configured claims: values that parse as
-    AARC-G002 entitlements are mapped to group names, all others are used
-    verbatim, and the result is filtered, masked and deduplicated. The default
-    names the claims used by the supported OPs. A per-OP list limits the
-    sources; an empty list disables claim-derived groups.
+    Two lists name the token claims whose values become local group
+    membership, typed by how their values are interpreted:
+
+    * ``aarc_style_group_claims`` hold AARC-G002 entitlements. feudalAdapter
+      parses them and maps them to group names; a value that does not parse
+      (e.g. a URL-style entitlement) is dropped, never used as a group name.
+    * ``plain_style_group_claims`` hold plain group names, which are used
+      verbatim.
+
+    feudalAdapter unions both kinds and filters, masks and deduplicates the
+    result. Each list inherits from ``[DEFAULT]`` on its own, so overriding one
+    of them per OP leaves the other at its ``[DEFAULT]`` value; an empty list
+    disables that kind.
 
     ASSURANCE-BASED SHELL TIERS
     ---------------------------
@@ -473,13 +487,13 @@ class ConfigOPAuthZ(ConfigSection):
     vo_claim: str = "entitlements"
     vo_match: str = "one"
     audience: str = ""
-    # claims whose values are unioned into local group membership by feudal
-    group_claims: list = field(
-        default_factory=lambda: [
-            "entitlements",
-            "wlcg.groups",
-        ]
+    # claims whose values are unioned into local group membership by feudal:
+    # AARC-G002 entitlements (parsed; unparsable values dropped) ...
+    aarc_style_group_claims: list = field(
+        default_factory=lambda: ["entitlements", "eduperson_entitlement"]
     )
+    # ... and plain group names (used verbatim)
+    plain_style_group_claims: list = field(default_factory=lambda: ["wlcg.groups"])
     # admin authorisation
     authorised_admins: list = field(default_factory=list)
     authorise_admins_for_all_ops: bool = False
@@ -629,16 +643,19 @@ class ConfigAuthorisation:
         """
         return self.all_op_authz.get(canonical_url(user_infos.issuer), None)
 
-    def get_group_claims(self, user_infos) -> List[str]:
-        """Return the group claim sources configured for the OP in user_infos.
+    def get_group_claims(self, user_infos) -> GroupClaims:
+        """Return the typed group claim sources configured for the OP in user_infos.
 
         Unknown OPs fall back to the operator's [DEFAULT] configuration, the
-        same way assurance evaluation does, so the result is always a list.
+        same way assurance evaluation does, so both lists are always set.
         """
         op_authz = self.get_op_authz(user_infos)
         if op_authz is None:
             op_authz = self.default_op_authz
-        return list(op_authz.group_claims)
+        return GroupClaims(
+            aarc_style=list(op_authz.aarc_style_group_claims),
+            plain_style=list(op_authz.plain_style_group_claims),
+        )
 
 
 @dataclass

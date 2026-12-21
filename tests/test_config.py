@@ -285,10 +285,8 @@ def test_ordinary_multiline_values_are_not_flagged(test_config, caplog):
 ### group claim sources for feudalAdapter
 
 DEFAULT_VO_CLAIM = "entitlements"
-DEFAULT_GROUP_CLAIMS = [
-    "entitlements",
-    "wlcg.groups",
-]
+DEFAULT_AARC_STYLE_GROUP_CLAIMS = ["entitlements", "eduperson_entitlement"]
+DEFAULT_PLAIN_STYLE_GROUP_CLAIMS = ["wlcg.groups"]
 
 
 def test_vo_claim_default(test_config):
@@ -296,48 +294,95 @@ def test_vo_claim_default(test_config):
 
 
 def test_group_claims_default(test_config):
-    assert test_config.ConfigOPAuthZ().group_claims == DEFAULT_GROUP_CLAIMS
+    op_authz = test_config.ConfigOPAuthZ()
+    assert op_authz.aarc_style_group_claims == DEFAULT_AARC_STYLE_GROUP_CLAIMS
+    assert op_authz.plain_style_group_claims == DEFAULT_PLAIN_STYLE_GROUP_CLAIMS
+
+
+def _authorisation_from(test_config, sections):
+    from configparser import ConfigParser
+
+    config_parser = ConfigParser()
+    config_parser.read_dict(sections)
+    return test_config.Config(config_parser).authorisation
+
+
+def _group_claims_for(authorisation, iss):
+    from types import SimpleNamespace
+
+    claims = authorisation.get_group_claims(SimpleNamespace(issuer=iss))
+    return claims.aarc_style, claims.plain_style
 
 
 def test_group_claims_default_section_and_per_op_override(test_config):
-    from configparser import ConfigParser
-    from types import SimpleNamespace
-
-    config_parser = ConfigParser()
-    config_parser.read_dict(
+    authorisation = _authorisation_from(
+        test_config,
         {
-            "DEFAULT": {"group_claims": "[groups]"},
+            "DEFAULT": {
+                "aarc_style_group_claims": "[eduperson_entitlement]",
+                "plain_style_group_claims": "[groups]",
+            },
             "authorisation.op1": {"op_url": "https://one.example.org/oidc"},
             "authorisation.op2": {
                 "op_url": "https://two.example.org/oidc",
-                "group_claims": "[entitlements]",
+                "aarc_style_group_claims": "[entitlements]",
+                "plain_style_group_claims": "[wlcg.groups]",
             },
-        }
+        },
     )
-    authorisation = test_config.Config(config_parser).authorisation
+    assert _group_claims_for(authorisation, "https://one.example.org/oidc") == (
+        ["eduperson_entitlement"],
+        ["groups"],
+    )
+    assert _group_claims_for(authorisation, "https://two.example.org/oidc") == (
+        ["entitlements"],
+        ["wlcg.groups"],
+    )
+    assert _group_claims_for(authorisation, "https://unknown.example.org/oidc") == (
+        ["eduperson_entitlement"],
+        ["groups"],
+    )
 
-    def claims_for(iss):
-        return authorisation.get_group_claims(SimpleNamespace(issuer=iss))
 
-    assert claims_for("https://one.example.org/oidc") == ["groups"]
-    assert claims_for("https://two.example.org/oidc") == ["entitlements"]
-    assert claims_for("https://unknown.example.org/oidc") == ["groups"]
+def test_group_claims_kinds_inherit_independently(test_config):
+    """Overriding one kind per OP leaves the other at its [DEFAULT] value."""
+    authorisation = _authorisation_from(
+        test_config,
+        {
+            "DEFAULT": {"plain_style_group_claims": "[groups]"},
+            "authorisation.op": {
+                "op_url": "https://one.example.org/oidc",
+                "aarc_style_group_claims": "[eduperson_entitlement]",
+            },
+        },
+    )
+    assert _group_claims_for(authorisation, "https://one.example.org/oidc") == (
+        ["eduperson_entitlement"],
+        ["groups"],
+    )
 
 
 def test_group_claims_accepts_empty_list(test_config):
-    from configparser import ConfigParser
-    from types import SimpleNamespace
-
-    config_parser = ConfigParser()
-    config_parser.read_dict(
+    authorisation = _authorisation_from(
+        test_config,
         {
             "authorisation.op": {
                 "op_url": "https://one.example.org/oidc",
-                "group_claims": "[]",
+                "aarc_style_group_claims": "[]",
+                "plain_style_group_claims": "[]",
             },
-        }
+        },
     )
-    authorisation = test_config.Config(config_parser).authorisation
-    assert authorisation.get_group_claims(
-        SimpleNamespace(issuer="https://one.example.org/oidc")
-    ) == []
+    assert _group_claims_for(authorisation, "https://one.example.org/oidc") == ([], [])
+
+
+def test_group_claims_defaults_without_any_group_options(test_config):
+    """An old config file that sets no group option gets the built-in defaults."""
+    authorisation = _authorisation_from(
+        test_config, {"authorisation.op": {"op_url": "https://one.example.org/oidc"}}
+    )
+    for iss in ["https://one.example.org/oidc", "https://unknown.example.org/oidc"]:
+        assert _group_claims_for(authorisation, iss) == (
+            ["entitlements", "eduperson_entitlement"],
+            ["wlcg.groups"],
+        )
