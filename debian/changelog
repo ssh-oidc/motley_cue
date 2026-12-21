@@ -1,3 +1,14 @@
+motley-cue (0.10.0-1) UNRELEASED; urgency=medium
+
+  [ Marcus Hardt ]
+  * Split group_claims into aarc_style_group_claims and
+    plain_style_group_claims; values of aarc-style claims that are not
+    AARC-G002 entitlements are no longer used as group names.
+    group_claims is deprecated and read as aarc_style_group_claims.
+  * Require feudalAdapter >= 2.2.0
+
+ -- Marcus Hardt <marcus@hardt-it.de>  Mon, 21 Dec 2026 14:30:00 +0000
+
 motley-cue (0.9.0-1) UNRELEASED; urgency=medium
 
   [ Marcus Hardt ]
