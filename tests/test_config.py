@@ -282,6 +282,63 @@ def test_ordinary_multiline_values_are_not_flagged(test_config, caplog):
     assert "swallowed" not in "\n".join(rec.getMessage() for rec in caplog.records)
 
 
+ENTITLEMENTS_WITH_ROLES = """
+[mapper]
+[authorisation.helmholtz]
+op_url = https://login.helmholtz.de/oauth2
+authorised_vos = [
+    urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de,
+    urn:mace:egi.eu:group:mswss.ui.savba.sk:admins:role=owner#aai.egi.eu
+    ]
+"""
+
+
+def test_equals_inside_values_is_not_flagged(test_config, caplog):
+    """Entitlements carry "role=..." -- that "=" is part of the value, and a list of
+    them across several lines must load without complaint."""
+    import logging
+    from configparser import ConfigParser
+
+    config_parser = ConfigParser()
+    config_parser.read_string(ENTITLEMENTS_WITH_ROLES)
+    with caplog.at_level(logging.WARNING):
+        config = test_config.Config(config_parser)
+    assert "swallowed" not in "\n".join(rec.getMessage() for rec in caplog.records)
+    assert config.authorisation.all_op_authz["login.helmholtz.de/oauth2"].authorised_vos == [
+        "urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de",
+        "urn:mace:egi.eu:group:mswss.ui.savba.sk:admins:role=owner#aai.egi.eu",
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[\n    urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de\n    ]",
+        "[\n    urn:x:role=owner,\n    urn:y:role=\n    ]",
+        "line one\n    :role=v.* -> :vmop",
+    ],
+)
+def test_swallowed_options_ignores_lines_without_an_option_name(test_config, value):
+    assert test_config.swallowed_options(value) == []
+
+
+def test_swallowed_option_among_value_lines_is_still_detected(test_config):
+    value = "[\n    urn:x:role=member,\n  assurance_based_shell_tier_full = profile/mfa\n    ]"
+    assert test_config.swallowed_options(value) == ["assurance_based_shell_tier_full"]
+
+
+def test_shipped_config_has_no_swallowed_options(test_config, caplog):
+    import logging
+    from configparser import ConfigParser
+    from pathlib import Path
+
+    config_parser = ConfigParser()
+    config_parser.read(Path(__file__).parent.parent / "etc" / "motley_cue.conf")
+    with caplog.at_level(logging.WARNING):
+        test_config.warn_about_swallowed_options(config_parser)
+    assert "swallowed" not in "\n".join(rec.getMessage() for rec in caplog.records)
+
+
 ### group claim sources for feudalAdapter
 
 DEFAULT_VO_CLAIM = "entitlements"
