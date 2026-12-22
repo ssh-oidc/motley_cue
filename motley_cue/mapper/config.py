@@ -4,6 +4,7 @@ from configparser import ConfigParser
 from typing import List, NamedTuple, Optional, Dict, Tuple
 import logging
 import os
+import re
 from pathlib import Path
 from dataclasses import dataclass, fields, field
 
@@ -241,6 +242,11 @@ def warn_about_swallowed_options(config: ConfigParser) -> None:
                 )
 
 
+# An indented line that would be an option if it were not indented: an option
+# name (letters, digits, "_", "-", "."; not starting with "#" or ";") then "=".
+SWALLOWED_OPTION_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
+
+
 def swallowed_options(value) -> List[str]:
     """Name the options an indented line has folded into `value`.
 
@@ -254,14 +260,20 @@ def swallowed_options(value) -> List[str]:
     parsed as an option, and the policy it configures is silently inert. The
     only symptom is that the value ABOVE it stops parsing -- so the error names
     the wrong option, and prints a blob with no clue where it came from.
+
+    A continuation line only counts if the text before its "=" is a plausible
+    option name. Multi-line values legitimately contain "=" too -- entitlements
+    like `urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de` in
+    authorised_vos -- and must not be mistaken for options.
     """
     if not isinstance(value, str) or "\n" not in value:
         return []
-    return [
-        line.split("=", 1)[0].strip()
-        for line in value.splitlines()[1:]
-        if "=" in line and line.strip()
-    ]
+    swallowed = []
+    for line in value.splitlines()[1:]:
+        match = SWALLOWED_OPTION_LINE.match(line)
+        if match:
+            swallowed.append(match.group(1))
+    return swallowed
 
 
 def swallowed_options_error(option: str, value, reason: str) -> str:
