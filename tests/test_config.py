@@ -1,5 +1,7 @@
 from motley_cue.mapper.config import Configuration
 import os
+import logging
+
 import pytest
 from dataclasses import fields
 
@@ -282,13 +284,68 @@ def test_ordinary_multiline_values_are_not_flagged(test_config, caplog):
     assert "swallowed" not in "\n".join(rec.getMessage() for rec in caplog.records)
 
 
+ENTITLEMENTS_WITH_ROLES = """
+[mapper]
+[authorisation.helmholtz]
+op_url = https://login.helmholtz.de/oauth2
+authorised_vos = [
+    urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de,
+    urn:mace:egi.eu:group:mswss.ui.savba.sk:admins:role=owner#aai.egi.eu
+    ]
+"""
+
+
+def test_equals_inside_values_is_not_flagged(test_config, caplog):
+    """Entitlements carry "role=..." -- that "=" is part of the value, and a list of
+    them across several lines must load without complaint."""
+    import logging
+    from configparser import ConfigParser
+
+    config_parser = ConfigParser()
+    config_parser.read_string(ENTITLEMENTS_WITH_ROLES)
+    with caplog.at_level(logging.WARNING):
+        config = test_config.Config(config_parser)
+    assert "swallowed" not in "\n".join(rec.getMessage() for rec in caplog.records)
+    assert config.authorisation.all_op_authz["login.helmholtz.de/oauth2"].authorised_vos == [
+        "urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de",
+        "urn:mace:egi.eu:group:mswss.ui.savba.sk:admins:role=owner#aai.egi.eu",
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[\n    urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de\n    ]",
+        "[\n    urn:x:role=owner,\n    urn:y:role=\n    ]",
+        "line one\n    :role=v.* -> :vmop",
+    ],
+)
+def test_swallowed_options_ignores_lines_without_an_option_name(test_config, value):
+    assert test_config.swallowed_options(value) == []
+
+
+def test_swallowed_option_among_value_lines_is_still_detected(test_config):
+    value = "[\n    urn:x:role=member,\n  assurance_based_shell_tier_full = profile/mfa\n    ]"
+    assert test_config.swallowed_options(value) == ["assurance_based_shell_tier_full"]
+
+
+def test_shipped_config_has_no_swallowed_options(test_config, caplog):
+    import logging
+    from configparser import ConfigParser
+    from pathlib import Path
+
+    config_parser = ConfigParser()
+    config_parser.read(Path(__file__).parent.parent / "etc" / "motley_cue.conf")
+    with caplog.at_level(logging.WARNING):
+        test_config.warn_about_swallowed_options(config_parser)
+    assert "swallowed" not in "\n".join(rec.getMessage() for rec in caplog.records)
+
+
 ### group claim sources for feudalAdapter
 
 DEFAULT_VO_CLAIM = "entitlements"
-DEFAULT_GROUP_CLAIMS = [
-    "entitlements",
-    "wlcg.groups",
-]
+DEFAULT_AARC_STYLE_GROUP_CLAIMS = ["entitlements", "eduperson_entitlement"]
+DEFAULT_PLAIN_STYLE_GROUP_CLAIMS = ["wlcg.groups"]
 
 
 def test_vo_claim_default(test_config):
@@ -296,48 +353,172 @@ def test_vo_claim_default(test_config):
 
 
 def test_group_claims_default(test_config):
-    assert test_config.ConfigOPAuthZ().group_claims == DEFAULT_GROUP_CLAIMS
+    op_authz = test_config.ConfigOPAuthZ()
+    assert op_authz.aarc_style_group_claims == DEFAULT_AARC_STYLE_GROUP_CLAIMS
+    assert op_authz.plain_style_group_claims == DEFAULT_PLAIN_STYLE_GROUP_CLAIMS
+
+
+def _authorisation_from(test_config, sections):
+    from configparser import ConfigParser
+
+    config_parser = ConfigParser()
+    config_parser.read_dict(sections)
+    return test_config.Config(config_parser).authorisation
+
+
+def _group_claims_for(authorisation, iss):
+    from types import SimpleNamespace
+
+    claims = authorisation.get_group_claims(SimpleNamespace(issuer=iss))
+    return claims.aarc_style, claims.plain_style
 
 
 def test_group_claims_default_section_and_per_op_override(test_config):
-    from configparser import ConfigParser
-    from types import SimpleNamespace
-
-    config_parser = ConfigParser()
-    config_parser.read_dict(
+    authorisation = _authorisation_from(
+        test_config,
         {
-            "DEFAULT": {"group_claims": "[groups]"},
+            "DEFAULT": {
+                "aarc_style_group_claims": "[eduperson_entitlement]",
+                "plain_style_group_claims": "[groups]",
+            },
             "authorisation.op1": {"op_url": "https://one.example.org/oidc"},
             "authorisation.op2": {
                 "op_url": "https://two.example.org/oidc",
-                "group_claims": "[entitlements]",
+                "aarc_style_group_claims": "[entitlements]",
+                "plain_style_group_claims": "[wlcg.groups]",
             },
-        }
+        },
     )
-    authorisation = test_config.Config(config_parser).authorisation
+    assert _group_claims_for(authorisation, "https://one.example.org/oidc") == (
+        ["eduperson_entitlement"],
+        ["groups"],
+    )
+    assert _group_claims_for(authorisation, "https://two.example.org/oidc") == (
+        ["entitlements"],
+        ["wlcg.groups"],
+    )
+    assert _group_claims_for(authorisation, "https://unknown.example.org/oidc") == (
+        ["eduperson_entitlement"],
+        ["groups"],
+    )
 
-    def claims_for(iss):
-        return authorisation.get_group_claims(SimpleNamespace(issuer=iss))
 
-    assert claims_for("https://one.example.org/oidc") == ["groups"]
-    assert claims_for("https://two.example.org/oidc") == ["entitlements"]
-    assert claims_for("https://unknown.example.org/oidc") == ["groups"]
+def test_group_claims_kinds_inherit_independently(test_config):
+    """Overriding one kind per OP leaves the other at its [DEFAULT] value."""
+    authorisation = _authorisation_from(
+        test_config,
+        {
+            "DEFAULT": {"plain_style_group_claims": "[groups]"},
+            "authorisation.op": {
+                "op_url": "https://one.example.org/oidc",
+                "aarc_style_group_claims": "[eduperson_entitlement]",
+            },
+        },
+    )
+    assert _group_claims_for(authorisation, "https://one.example.org/oidc") == (
+        ["eduperson_entitlement"],
+        ["groups"],
+    )
 
 
 def test_group_claims_accepts_empty_list(test_config):
-    from configparser import ConfigParser
-    from types import SimpleNamespace
-
-    config_parser = ConfigParser()
-    config_parser.read_dict(
+    authorisation = _authorisation_from(
+        test_config,
         {
             "authorisation.op": {
                 "op_url": "https://one.example.org/oidc",
-                "group_claims": "[]",
+                "aarc_style_group_claims": "[]",
+                "plain_style_group_claims": "[]",
             },
-        }
+        },
     )
-    authorisation = test_config.Config(config_parser).authorisation
-    assert authorisation.get_group_claims(
-        SimpleNamespace(issuer="https://one.example.org/oidc")
-    ) == []
+    assert _group_claims_for(authorisation, "https://one.example.org/oidc") == ([], [])
+
+
+def test_group_claims_defaults_without_any_group_options(test_config):
+    """An old config file that sets no group option gets the built-in defaults."""
+    authorisation = _authorisation_from(
+        test_config, {"authorisation.op": {"op_url": "https://one.example.org/oidc"}}
+    )
+    for iss in ["https://one.example.org/oidc", "https://unknown.example.org/oidc"]:
+        assert _group_claims_for(authorisation, iss) == (
+            ["entitlements", "eduperson_entitlement"],
+            ["wlcg.groups"],
+        )
+
+
+ONE = "https://one.example.org/oidc"
+
+
+@pytest.mark.parametrize(
+    "sections,expected_aarc_style",
+    [
+        # deprecated option in [DEFAULT] applies to every OP
+        ({"DEFAULT": {"group_claims": "[groups_a]"}}, ["groups_a"]),
+        # ... and per OP
+        ({"authorisation.op": {"group_claims": "[groups_a]"}}, ["groups_a"]),
+        # same level: the new name wins
+        (
+            {
+                "authorisation.op": {
+                    "group_claims": "[groups_a]",
+                    "aarc_style_group_claims": "[groups_b]",
+                }
+            },
+            ["groups_b"],
+        ),
+        # the more specific level wins, whatever the name
+        (
+            {
+                "DEFAULT": {"aarc_style_group_claims": "[groups_b]"},
+                "authorisation.op": {"group_claims": "[groups_a]"},
+            },
+            ["groups_a"],
+        ),
+        (
+            {
+                "DEFAULT": {"group_claims": "[groups_a]"},
+                "authorisation.op": {"aarc_style_group_claims": "[groups_b]"},
+            },
+            ["groups_b"],
+        ),
+    ],
+)
+def test_deprecated_group_claims_is_read_as_aarc_style(test_config, sections, expected_aarc_style):
+    sections = {k: dict(v) for k, v in sections.items()}
+    sections.setdefault("authorisation.op", {})["op_url"] = ONE
+    authorisation = _authorisation_from(test_config, sections)
+    # plain-style sources are not affected by the deprecated option
+    assert _group_claims_for(authorisation, ONE) == (expected_aarc_style, ["wlcg.groups"])
+
+
+@pytest.mark.parametrize(
+    "sections,warned_sections",
+    [
+        ({"DEFAULT": {"group_claims": "[groups_a]"}}, ["[DEFAULT]"]),
+        ({"authorisation.op": {"group_claims": "[groups_a]"}}, ["[authorisation.op]"]),
+    ],
+)
+def test_deprecated_group_claims_warns_once_where_written(
+    test_config, caplog, sections, warned_sections
+):
+    sections = {k: dict(v) for k, v in sections.items()}
+    sections.setdefault("authorisation.op", {})["op_url"] = ONE
+    sections["authorisation.other"] = {"op_url": "https://two.example.org/oidc"}
+    with caplog.at_level(logging.WARNING):
+        _authorisation_from(test_config, sections)
+    warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert [w.split()[0] for w in warnings] == warned_sections
+    assert "aarc_style_group_claims" in warnings[0]
+    assert "plain_style_group_claims" in warnings[0]
+
+
+def test_deprecated_group_claims_invalid_list_names_the_option(
+    test_config, test_internal_exception
+):
+    with pytest.raises(test_internal_exception) as excinfo:
+        _authorisation_from(
+            test_config, {"authorisation.op": {"op_url": ONE, "group_claims": "groups"}}
+        )
+    assert excinfo.value.message.startswith("[authorisation.op]")
+    assert "group_claims" in excinfo.value.message

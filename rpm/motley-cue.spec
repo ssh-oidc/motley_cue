@@ -1,5 +1,5 @@
 Name: motley-cue
-Version: 0.9.0
+Version: 0.10.0
 Release: 1%{?dist}
 
 Summary: Mapper Oidc To Local idEntitY with loCal User managEment

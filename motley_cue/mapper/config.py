@@ -1,9 +1,10 @@
 """Module for loading and describing motley_cue configuration."""
 
 from configparser import ConfigParser
-from typing import List, Optional, Dict
+from typing import List, NamedTuple, Optional, Dict, Tuple
 import logging
 import os
+import re
 from pathlib import Path
 from dataclasses import dataclass, fields, field
 
@@ -241,6 +242,11 @@ def warn_about_swallowed_options(config: ConfigParser) -> None:
                 )
 
 
+# An indented line that would be an option if it were not indented: an option
+# name (letters, digits, "_", "-", "."; not starting with "#" or ";") then "=".
+SWALLOWED_OPTION_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
+
+
 def swallowed_options(value) -> List[str]:
     """Name the options an indented line has folded into `value`.
 
@@ -254,14 +260,20 @@ def swallowed_options(value) -> List[str]:
     parsed as an option, and the policy it configures is silently inert. The
     only symptom is that the value ABOVE it stops parsing -- so the error names
     the wrong option, and prints a blob with no clue where it came from.
+
+    A continuation line only counts if the text before its "=" is a plausible
+    option name. Multi-line values legitimately contain "=" too -- entitlements
+    like `urn:geant:h-df.de:group:m-team:role=member#login.helmholtz.de` in
+    authorised_vos -- and must not be mistaken for options.
     """
     if not isinstance(value, str) or "\n" not in value:
         return []
-    return [
-        line.split("=", 1)[0].strip()
-        for line in value.splitlines()[1:]
-        if "=" in line and line.strip()
-    ]
+    swallowed = []
+    for line in value.splitlines()[1:]:
+        match = SWALLOWED_OPTION_LINE.match(line)
+        if match:
+            swallowed.append(match.group(1))
+    return swallowed
 
 
 def swallowed_options_error(option: str, value, reason: str) -> str:
@@ -291,6 +303,31 @@ def canonical_url(url: str) -> str:
     if url.endswith("/"):
         url = url[:-1]
     return url
+
+
+AARC_STYLE_GROUP_CLAIMS_OPTION = "aarc_style_group_claims"
+PLAIN_STYLE_GROUP_CLAIMS_OPTION = "plain_style_group_claims"
+# Deprecated in 0.10.0: split into the two above, read as aarc_style_group_claims
+DEPRECATED_GROUP_CLAIMS_OPTION = "group_claims"
+
+
+def own_options(config: ConfigParser, section_name: str) -> dict:
+    """Return the options written in the section itself, without inherited [DEFAULT]s.
+
+    configparser offers no public way to tell them apart: config[section]
+    merges both, so the section's own options are read from _sections.
+    """
+    if section_name == config.default_section:
+        return dict(config.defaults())
+    own_sections: Dict[str, dict] = getattr(config, "_sections", {})
+    return dict(own_sections.get(section_name, {}))
+
+
+class GroupClaims(NamedTuple):
+    """Token claims feudalAdapter derives local groups from, typed by value style."""
+
+    aarc_style: List[str]
+    plain_style: List[str]
 
 
 @dataclass
@@ -426,12 +463,20 @@ class ConfigOPAuthZ(ConfigSection):
 
     GROUP CLAIM SOURCES
     -------------------
-    ``group_claims`` lists the token claims whose values become local group
-    membership. feudalAdapter unions the configured claims: values that parse as
-    AARC-G002 entitlements are mapped to group names, all others are used
-    verbatim, and the result is filtered, masked and deduplicated. The default
-    names the claims used by the supported OPs. A per-OP list limits the
-    sources; an empty list disables claim-derived groups.
+    Two lists name the token claims whose values become local group
+    membership, typed by how their values are interpreted:
+
+    * ``aarc_style_group_claims`` hold AARC-G002 entitlements. feudalAdapter
+      parses them and maps them to group names; a value that does not parse
+      (e.g. a URL-style entitlement) is dropped, never used as a group name.
+    * ``plain_style_group_claims`` hold plain group names, which are used
+      verbatim.
+
+    feudalAdapter unions both kinds and filters, masks and deduplicates the
+    result. Each list inherits from ``[DEFAULT]`` on its own, so overriding one
+    of them per OP leaves the other at its ``[DEFAULT]`` value; an empty list
+    disables that kind. The former untyped ``group_claims`` is deprecated: it
+    is read as ``aarc_style_group_claims``, with a warning (see ``load``).
 
     ASSURANCE-BASED SHELL TIERS
     ---------------------------
@@ -473,13 +518,13 @@ class ConfigOPAuthZ(ConfigSection):
     vo_claim: str = "entitlements"
     vo_match: str = "one"
     audience: str = ""
-    # claims whose values are unioned into local group membership by feudal
-    group_claims: list = field(
-        default_factory=lambda: [
-            "entitlements",
-            "wlcg.groups",
-        ]
+    # claims whose values are unioned into local group membership by feudal:
+    # AARC-G002 entitlements (parsed; unparsable values dropped) ...
+    aarc_style_group_claims: list = field(
+        default_factory=lambda: ["entitlements", "eduperson_entitlement"]
     )
+    # ... and plain group names (used verbatim)
+    plain_style_group_claims: list = field(default_factory=lambda: ["wlcg.groups"])
     # admin authorisation
     authorised_admins: list = field(default_factory=list)
     authorise_admins_for_all_ops: bool = False
@@ -507,6 +552,55 @@ class ConfigOPAuthZ(ConfigSection):
     # optional cap on the resulting tier (e.g. an OP that cannot assert MFA caps
     # everyone at "limited"). Empty means no cap; it can only ever lower a tier.
     assurance_based_shell_max_tier: str = ""
+
+    @classmethod
+    def load(cls, config: ConfigParser, section_name: Optional[str] = None):
+        """Load like any section, translating the deprecated ``group_claims``.
+
+        ``group_claims`` (motley_cue 0.9.0) is read as ``aarc_style_group_claims``,
+        with a warning. The most specific level wins: an OP section's own
+        option beats one inherited from [DEFAULT]; within one level the new
+        name beats the deprecated one.
+        """
+        op_authz = super().load(config, section_name=section_name)
+        name = section_name if section_name is not None else cls.__section__name__()
+        levels: List[Tuple[str, dict]] = [(name, own_options(config, name))]
+        if name != config.default_section:
+            levels.append((config.default_section, dict(config.defaults())))
+        for level_name, options in levels:
+            if AARC_STYLE_GROUP_CLAIMS_OPTION in options:
+                if DEPRECATED_GROUP_CLAIMS_OPTION in options and level_name == name:
+                    logging.getLogger(__name__).warning(
+                        "[%s] Both '%s' and the deprecated '%s' are set; ignoring '%s'.",
+                        level_name,
+                        AARC_STYLE_GROUP_CLAIMS_OPTION,
+                        DEPRECATED_GROUP_CLAIMS_OPTION,
+                        DEPRECATED_GROUP_CLAIMS_OPTION,
+                    )
+                break
+            if DEPRECATED_GROUP_CLAIMS_OPTION in options:
+                value = options[DEPRECATED_GROUP_CLAIMS_OPTION]
+                if level_name == name:  # warn once, where it is written
+                    logging.getLogger(__name__).warning(
+                        "[%s] The option '%s' is deprecated: it has been split up into '%s' "
+                        "(claims holding AARC-G002 entitlements) and '%s' (claims holding "
+                        "plain group names). Its value %s is used as '%s'.",
+                        level_name,
+                        DEPRECATED_GROUP_CLAIMS_OPTION,
+                        AARC_STYLE_GROUP_CLAIMS_OPTION,
+                        PLAIN_STYLE_GROUP_CLAIMS_OPTION,
+                        value,
+                        AARC_STYLE_GROUP_CLAIMS_OPTION,
+                    )
+                try:
+                    op_authz.aarc_style_group_claims = to_list(value)
+                except InternalException as ex:
+                    raise InternalException(
+                        f"[{level_name}] "
+                        + swallowed_options_error(DEPRECATED_GROUP_CLAIMS_OPTION, value, ex.message)
+                    ) from ex
+                break
+        return op_authz
 
     def get_info(self) -> dict:
         """Returns a dict with the info for this OP"""
@@ -629,16 +723,19 @@ class ConfigAuthorisation:
         """
         return self.all_op_authz.get(canonical_url(user_infos.issuer), None)
 
-    def get_group_claims(self, user_infos) -> List[str]:
-        """Return the group claim sources configured for the OP in user_infos.
+    def get_group_claims(self, user_infos) -> GroupClaims:
+        """Return the typed group claim sources configured for the OP in user_infos.
 
         Unknown OPs fall back to the operator's [DEFAULT] configuration, the
-        same way assurance evaluation does, so the result is always a list.
+        same way assurance evaluation does, so both lists are always set.
         """
         op_authz = self.get_op_authz(user_infos)
         if op_authz is None:
             op_authz = self.default_op_authz
-        return list(op_authz.group_claims)
+        return GroupClaims(
+            aarc_style=list(op_authz.aarc_style_group_claims),
+            plain_style=list(op_authz.plain_style_group_claims),
+        )
 
 
 @dataclass

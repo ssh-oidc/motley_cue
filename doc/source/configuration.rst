@@ -87,8 +87,11 @@ Below, a configuration block for one OP with default values.
     ## how many VOs need to be matched from the list, valid options: all, one, or an int
     vo_match = one
 
-    ## token claims whose values become local group membership
-    group_claims = [entitlements, wlcg.groups]
+    ## token claims whose values become local group membership:
+    ## AARC-G002 entitlements (parsed and mapped to group names) ...
+    aarc_style_group_claims = [entitlements, eduperson_entitlement]
+    ## ... and plain group names (used verbatim)
+    plain_style_group_claims = [wlcg.groups]
 
     ## list of individual users authorised to use the service
     ## specified through OIDC 'sub', relative to the section's OP ('iss')
@@ -118,7 +121,7 @@ Below, a configuration block for one OP with default values.
 - A VO must be specified as a string or an entitlement according to the AARC guideline `AARC-G002 <https://aarc-community.org/guidelines/aarc-g002>`_ (or `AARC-G069 <https://aarc-community.org/guidelines/aarc-g069>`_, once it is published)
 - An individual user must be specified by its unique identifier at the OP (the ``sub`` claim)
 
-Local group membership is derived from the claims listed in ``group_claims``. AARC-G002 entitlement values are mapped to group names, while all other values are used verbatim; the result is filtered by the ``[groups]`` policy and passed to the feudal adapter. The option inherits from ``[DEFAULT]`` and can be overridden per OP; a per-OP list replaces the default list rather than adding to it, and an empty list disables claim-derived groups.
+Local group membership is derived from two typed lists of claims. Values of the claims in ``aarc_style_group_claims`` are parsed as AARC-G002 entitlements and mapped to group names; values that do not parse (e.g. URL-style entitlements) are dropped. Values of the claims in ``plain_style_group_claims`` are used verbatim as group names. The result is filtered by the ``[groups]`` policy and passed to the feudal adapter. Both options inherit from ``[DEFAULT]`` independently and can be overridden per OP; a per-OP list replaces the default list rather than adding to it, and an empty list disables that kind of source. They replace the untyped ``group_claims`` option of motley_cue 0.9.0. That option is deprecated: if it is still set, motley_cue logs a warning and uses its value as ``aarc_style_group_claims``. Values of claims holding plain group names (e.g. ``groups``) listed there are then dropped, so move such claims to ``plain_style_group_claims``.
 
 
 Furthermore, you can also configure an **audience** for the service in order to restrict access to tokens that have been released for this specific audience (i.e., they contain the configured audience in the ``aud`` claim). The audience can be configured individually per-OP.
