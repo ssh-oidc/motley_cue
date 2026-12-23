@@ -74,7 +74,5 @@ export DESTDIR=debian/$(PACKAGE)
 override_dh_virtualenv:
 	dh_virtualenv --python python3
 
-# Ubuntu's dh_strip rewrites the build-id with debugedit, which corrupts the
-# patchelf-modified libraries that wheels bundle in <package>.libs/ (bonsai).
 override_dh_strip:
-	dh_strip --exclude=.libs/
+	dh_strip --exclude=bonsai.libs
